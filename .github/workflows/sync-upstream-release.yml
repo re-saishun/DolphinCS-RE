@@ -1,262 +1,158 @@
-name: Sync Upstream Release
+name: Release
 
+# Manual release: builds exactly what is in this repo. No upstream Dolphin sync/merge.
 on:
-  # Every 6 hours. Deliberately not more frequent: upstream Dolphin releases roughly
-  # monthly, GitHub heavily throttles scheduled workflows on public repos anyway (a
-  # */30 cron was observed actually firing about every 2h20m), and every tick during a
-  # GitHub Actions outage produces a failed-run notification for a check that would
-  # have exited in seconds with "nothing to do".
-  schedule:
-    - cron: '0 */6 * * *'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag rilis baru (contoh: v1.1)'
+        required: true
+      ref:
+        description: 'Branch/commit yang di-build'
+        required: true
+        default: master
+      x86_64:
+        description: 'Sertakan x86_64 (Chromebook/emulator), lebih lama'
+        type: boolean
+        default: false
 
-# Only one run of this workflow at a time. A new trigger queues instead of running
-# alongside an in-progress build, so a scheduled tick that lands mid-build waits its
-# turn rather than kicking off a redundant duplicate release. cancel-in-progress is
-# deliberately false: cancelling a near-finished real build to restart from scratch
-# would be wasteful, and could in theory loop forever if ticks keep landing mid-build.
 concurrency:
-  group: sync-upstream-release
+  group: release
   cancel-in-progress: false
 
 permissions:
   contents: write
-  actions: write  # start the Discord post workflow
+  actions: write # start the Discord post workflow
 
 jobs:
-  # Cheap, no-checkout check that runs every schedule tick. Only network calls to look at tag
-  # names -- no full clone, no submodules. The expensive sync job below only runs at all if
-  # this finds something new, instead of checking out the whole repo just to bail out.
-  check:
+  release:
     if: github.repository == 're-saishun/DolphinCS-RE'
     runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.latest.outputs.tag }}
-      should_run: ${{ steps.check.outputs.should_run }}
-      release_tag: ${{ steps.check.outputs.release_tag }}
-      release_name: ${{ steps.check.outputs.release_name }}
+    env:
+      TAG: ${{ inputs.tag }}
+      CCACHE_DIR: /home/runner/.ccache
+      CCACHE_MAXSIZE: 2G
 
     steps:
-      - name: Determine latest upstream release tag
-        id: latest
+      # Fail in seconds, not after a 19 minute build.
+      - name: Check signing secrets and tag
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STOREPASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEYALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEYPASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # Dolphin tags real releases as YYMM, optionally with a letter suffix for point
-          # releases (e.g. 2606, 2603a). This intentionally excludes dev-build numbers, which
-          # aren't tags at all, and one-off historical tags like "nJoy". Sorted numerically by
-          # (YYMM, suffix) rather than plain lexical sort, since "2606a" > "2607" as raw text.
-          LATEST_TAG=$(git ls-remote --tags https://github.com/dolphin-emu/dolphin.git \
-            | awk '{print $2}' | sed 's#refs/tags/##; s/\^{}$//' | sort -u \
-            | python3 -c "import sys,re; tags=[l.strip() for l in sys.stdin if re.fullmatch(r'[0-9]{4}[a-z]?',l.strip())]; tags.sort(key=lambda t:(int(re.match(r'([0-9]{4})([a-z]?)',t).group(1)),re.match(r'([0-9]{4})([a-z]?)',t).group(2))); print(tags[-1] if tags else '')")
-          if [ -z "$LATEST_TAG" ]; then
-            echo "No matching release tag found on upstream"
+          missing=""
+          [ -n "$KEYSTORE_B64" ] || missing="$missing RELEASE_KEYSTORE_BASE64"
+          [ -n "$STOREPASS" ] || missing="$missing RELEASE_KEYSTORE_PASSWORD"
+          [ -n "$KEYALIAS" ] || missing="$missing RELEASE_KEY_ALIAS"
+          [ -n "$KEYPASS" ] || missing="$missing RELEASE_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Secret kosong:$missing"
             exit 1
           fi
-          echo "tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
-          echo "Latest upstream release tag: $LATEST_TAG"
 
-      - name: Check if already synced
-        id: check
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ steps.latest.outputs.tag }}"
-
-          if git ls-remote --exit-code --tags "https://github.com/${{ github.repository }}.git" \
-              "refs/tags/sync/$TAG" >/dev/null 2>&1; then
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "$TAG already synced, nothing to do"
-            exit 0
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          # Verifies the store password, alias and key password.
+          if ! keytool -certreq -keystore "$RUNNER_TEMP/release.jks" -alias "$KEYALIAS" \
+              -storepass:env STOREPASS -keypass:env KEYPASS >/dev/null; then
+            echo "::error::Keystore, password, atau alias tidak cocok"
+            exit 1
           fi
 
-          echo "should_run=true" >> "$GITHUB_OUTPUT"
-          echo "$TAG is new (or a manually forced re-run), running full sync"
-
-          # If dolphin-$TAG already has a release, this is a manually forced re-run for a tag
-          # we've shipped before (e.g. to ship our own feature ahead of Dolphin's next version).
-          # Publish a new, distinct revision release instead of silently overwriting the
-          # existing one, so it actually shows up as new and notifies watchers.
-          EXISTING=$(gh api "repos/${{ github.repository }}/releases" --paginate --jq '.[].tag_name' \
-            | grep -E "^dolphin-$TAG(-r[0-9]+)?$" || true)
-
-          if [ -z "$EXISTING" ]; then
-            echo "release_tag=dolphin-$TAG" >> "$GITHUB_OUTPUT"
-            echo "release_name=Dolphin $TAG + Custom Storage Location" >> "$GITHUB_OUTPUT"
-          else
-            MAX_REV=$(echo "$EXISTING" \
-              | sed -E "s/^dolphin-$TAG-r([0-9]+)\$/\1/; s/^dolphin-$TAG\$/1/" \
-              | sort -n | tail -1)
-            NEXT_REV=$((MAX_REV + 1))
-            echo "release_tag=dolphin-$TAG-r$NEXT_REV" >> "$GITHUB_OUTPUT"
-            echo "release_name=Dolphin $TAG + Custom Storage Location (Update $NEXT_REV)" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Rilis $TAG sudah ada, pakai tag lain"
+            exit 1
           fi
 
-  sync:
-    needs: check
-    if: github.repository == 're-saishun/DolphinCS-RE' && needs.check.outputs.should_run == 'true'
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout feature branch
-        uses: actions/checkout@v4
+      # Full commit history (needed for versionCode) but no old file contents.
+      - name: Checkout
+        uses: actions/checkout@v5
         with:
-          ref: master
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
-          submodules: recursive
+          filter: blob:none
 
-      - name: Configure git identity
+      # Shallow, parallel, and without the Windows-only Qt/FFmpeg binaries.
+      - name: Checkout submodules
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git -c submodule."Externals/Qt".update=none \
+              -c submodule."Externals/FFmpeg-bin".update=none \
+              submodule update --init --recursive --depth 1 --jobs 8
 
-      - name: Fetch upstream tags
+      - name: Build arm64 only
+        if: ${{ !inputs.x86_64 }}
         run: |
-          git remote add upstream https://github.com/dolphin-emu/dolphin.git
-          git fetch upstream --tags --quiet
-
-      # release-sync is rebuilt from the tip of master on every run, so
-      # this automation never pushes to (or conflicts with) the branch used for manual testing.
-      - name: Create release-sync branch from latest feature work
-        run: git checkout -B release-sync master
-
-      - name: Merge upstream release tag
-        id: merge
-        run: |
-          set +e
-          git merge "${{ needs.check.outputs.tag }}" --no-edit -m "Merge upstream release ${{ needs.check.outputs.tag }}"
-          status=$?
-          set -e
-          if [ $status -eq 0 ]; then
-            echo "conflict=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # Files the fork deliberately owns. Upstream editing them is expected and should never
-          # block a release: we always keep our side (our README, and the upstream policy docs we
-          # removed stay removed). Conflicts anywhere else are real and still fail the run.
-          FORK_OWNED="Readme.md Contributing.md CODE_OF_CONDUCT.md .github/workflows/sync-upstream-release.yml"
-          unresolved=""
-          for f in $(git diff --name-only --diff-filter=U); do
-            case " $FORK_OWNED " in
-              *" $f "*)
-                if git cat-file -e "HEAD:$f" 2>/dev/null; then
-                  git checkout --ours -- "$f" && git add -- "$f"
-                else
-                  git rm --quiet -- "$f"
-                fi
-                echo "Auto-resolved fork-owned file (kept ours): $f"
-                ;;
-              *) unresolved="$unresolved $f" ;;
-            esac
-          done
-
-          if [ -n "$unresolved" ]; then
-            echo "Unresolvable conflicts:$unresolved"
-            git merge --abort || true
-            echo "conflict=true" >> "$GITHUB_OUTPUT"
-          else
-            git commit --no-edit
-            echo "conflict=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # No GitHub Issue is filed here (Issues are disabled on this repo) -- failing the job
-      # outright is enough. GitHub automatically emails repo admins when a *scheduled* workflow
-      # run fails, and the run shows up red in the Actions tab either way.
-      - name: Report merge conflict
-        if: steps.merge.outputs.conflict == 'true'
-        run: |
-          echo "Automatic merge of upstream tag '${{ needs.check.outputs.tag }}' into release-sync (based on master) produced conflicts."
-          echo "Resolve manually:"
-          echo "  git fetch upstream --tags"
-          echo "  git checkout -B release-sync master"
-          echo "  git merge ${{ needs.check.outputs.tag }}"
-          exit 1
-
-      - name: Update submodules
-        if: steps.merge.outputs.conflict == 'false'
-        run: git submodule update --init --recursive
-
-      - name: Push release-sync branch
-        if: steps.merge.outputs.conflict == 'false'
-        run: git push origin release-sync --force
+          sed -i -E '/abiFilters/s/, *"x86_64"//' Source/Android/app/build.gradle.kts
+          grep abiFilters Source/Android/app/build.gradle.kts
 
       - name: Set up JDK 17
-        if: steps.merge.outputs.conflict == 'false'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '17'
-          distribution: 'temurin'
-          cache: gradle
+          distribution: temurin
 
-      - name: Set up Android SDK
-        if: steps.merge.outputs.conflict == 'false'
-        uses: android-actions/setup-android@v3
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v5
         with:
-          # The action's default also installs the legacy 'tools' package, which Google removed
-          # from the SDK repository (sdkmanager: "Failed to find package 'tools'"). Nothing here
-          # uses it: Gradle fetches platforms/build-tools itself and the NDK is installed below.
-          packages: platform-tools
+          cache-read-only: false
 
-      - name: Install NDK
-        if: steps.merge.outputs.conflict == 'false'
-        run: sdkmanager "ndk;29.0.14206865"
+      - name: Install NDK and ccache
+        run: |
+          NDK=$(sed -nE 's/.*ndkVersion *= *"([^"]+)".*/\1/p' Source/Android/app/build.gradle.kts)
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ccache
 
-      - name: Cache CMake build output
-        if: steps.merge.outputs.conflict == 'false'
-        uses: actions/cache@v4
+      # Dolphin's CMake picks up ccache automatically. This is what makes rebuilds fast.
+      - name: Restore ccache
+        uses: actions/cache/restore@v5
         with:
-          path: Source/Android/.cxx
-          key: cxx-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'Source/Core/**/*.cpp', 'Source/Core/**/*.h') }}
-          restore-keys: cxx-${{ runner.os }}-
-
-      - name: Decode release keystore
-        if: steps.merge.outputs.conflict == 'false'
-        run: echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/dolphincs-release.jks"
+          path: /home/runner/.ccache
+          key: ccache-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ runner.os }}-
 
       - name: Build release APK
-        if: steps.merge.outputs.conflict == 'false'
         working-directory: Source/Android
-        run: |
-          ./gradlew assembleRelease --no-daemon \
-            -Pkeystore="$RUNNER_TEMP/dolphincs-release.jks" \
-            -Pstorepass="${{ secrets.RELEASE_KEYSTORE_PASSWORD }}" \
-            -Pkeyalias="${{ secrets.RELEASE_KEY_ALIAS }}" \
-            -Pkeypass="${{ secrets.RELEASE_KEY_PASSWORD }}"
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/29.0.14206865
+          STOREPASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEYALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEYPASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          ./gradlew assembleRelease --build-cache --parallel \
+            -x lintVitalAnalyzeRelease -x lintVitalReportRelease -x lintVitalRelease \
+            -Pkeystore="$RUNNER_TEMP/release.jks" \
+            -Pstorepass="$STOREPASS" \
+            -Pkeyalias="$KEYALIAS" \
+            -Pkeypass="$KEYPASS"
+
+      # always(): a failed build still keeps what it already compiled.
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v5
+        with:
+          path: /home/runner/.ccache
+          key: ccache-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Remove decoded keystore
         if: always()
-        run: rm -f "$RUNNER_TEMP/dolphincs-release.jks"
+        run: rm -f "$RUNNER_TEMP/release.jks"
 
       - name: Publish release
-        if: steps.merge.outputs.conflict == 'false'
-        uses: softprops/action-gh-release@v2
-        with:
-          repository: re-saishun/DolphinCS-RE
-          tag_name: "${{ needs.check.outputs.release_tag }}"
-          name: "${{ needs.check.outputs.release_name }}"
-          target_commitish: release-sync
-          prerelease: false
-          make_latest: true
-          files: Source/Android/app/build/outputs/apk/release/app-release.apk
-          body: |
-            Built from upstream Dolphin release `${{ needs.check.outputs.tag }}`, merged with the
-            custom user data storage location feature (Scoped Storage / Internal Storage / SD Card).
-
-            This is an unofficial community build, not affiliated with the Dolphin team.
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      # A release published with GITHUB_TOKEN doesn't fire release-discord.yml's release
-      # trigger, so start it directly (workflow_dispatch is allowed from GITHUB_TOKEN).
-      - name: Post release to Discord
-        if: steps.merge.outputs.conflict == 'false'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run release-discord.yml -R "${{ github.repository }}" -f tag="${{ needs.check.outputs.release_tag }}"
-
-      - name: Tag sync marker
-        if: steps.merge.outputs.conflict == 'false'
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git tag "sync/${{ needs.check.outputs.tag }}"
-          git push origin "sync/${{ needs.check.outputs.tag }}"
+          cp Source/Android/app/build/outputs/apk/release/app-release.apk "DolphinCS-$TAG.apk"
+          gh release create "$TAG" "DolphinCS-$TAG.apk" \
+            -R "$GITHUB_REPOSITORY" \
+            --target "$(git rev-parse HEAD)" \
+            --title "DolphinCS $TAG" \
+            --latest \
+            --notes "Unofficial community build, not affiliated with the Dolphin team."
+
+      - name: Post release to Discord
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release-discord.yml -R "$GITHUB_REPOSITORY" -f tag="$TAG"
