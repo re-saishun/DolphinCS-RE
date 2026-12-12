@@ -93,6 +93,11 @@ jobs:
           java-version: '17'
           distribution: temurin
 
+      # Sample projects inside submodules ship their own wrapper JARs. They are unused here,
+      # but setup-gradle validates every JAR it finds and fails on unknown ones.
+      - name: Remove unused Gradle wrappers
+        run: find Externals -name gradle-wrapper.jar -print -delete
+
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v5
         with:
