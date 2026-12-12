@@ -1,0 +1,48 @@
+name: Create Keystore
+
+# Run ONCE, then delete this file. The result is uploaded as a password-protected 7z.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  create:
+    if: github.repository == 're-saishun/DolphinCS-RE'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate keystore
+        env:
+          PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          EXISTING: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$EXISTING" ]; then
+            echo "::error::RELEASE_KEYSTORE_BASE64 sudah terisi. Dibatalkan supaya key lama tidak tertimpa."
+            exit 1
+          fi
+          # The artifact of a public repo can be downloaded by others, so the password must be strong.
+          if [ "${#PASS}" -lt 16 ]; then
+            echo "::error::Isi secret RELEASE_KEYSTORE_PASSWORD dulu, minimal 16 karakter."
+            exit 1
+          fi
+
+          umask 077
+          mkdir "$RUNNER_TEMP/key"
+          cd "$RUNNER_TEMP/key"
+          keytool -genkeypair -keystore release.jks -alias dolphincs \
+            -keyalg RSA -keysize 4096 -validity 10000 \
+            -storepass:env PASS -keypass:env PASS \
+            -dname "CN=DolphinCS-RE"
+          base64 -w0 release.jks > release.b64
+          7z a -p"$PASS" -mhe=on "$RUNNER_TEMP/keystore.7z" release.jks release.b64 >/dev/null
+
+      - name: Upload encrypted keystore
+        uses: actions/upload-artifact@v4
+        with:
+          name: keystore
+          path: ${{ runner.temp }}/keystore.7z
+          retention-days: 1
+
+      - name: Clean up
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/key" "$RUNNER_TEMP/keystore.7z"
