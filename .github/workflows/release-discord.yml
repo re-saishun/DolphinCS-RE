@@ -12,6 +12,7 @@ on:
 
 jobs:
   notify:
+    if: github.repository == 're-saishun/DolphinCS-RE'
     runs-on: ubuntu-latest
     steps:
       - name: Post release to Discord

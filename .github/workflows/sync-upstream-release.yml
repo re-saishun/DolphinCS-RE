@@ -28,6 +28,7 @@ jobs:
   # names -- no full clone, no submodules. The expensive sync job below only runs at all if
   # this finds something new, instead of checking out the whole repo just to bail out.
   check:
+    if: github.repository == 're-saishun/DolphinCS-RE'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.latest.outputs.tag }}
@@ -91,7 +92,7 @@ jobs:
 
   sync:
     needs: check
-    if: needs.check.outputs.should_run == 'true'
+    if: github.repository == 're-saishun/DolphinCS-RE' && needs.check.outputs.should_run == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -231,6 +232,7 @@ jobs:
         if: steps.merge.outputs.conflict == 'false'
         uses: softprops/action-gh-release@v2
         with:
+          repository: re-saishun/DolphinCS-RE
           tag_name: "${{ needs.check.outputs.release_tag }}"
           name: "${{ needs.check.outputs.release_name }}"
           target_commitish: release-sync

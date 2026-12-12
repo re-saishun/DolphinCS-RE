@@ -135,6 +135,8 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
 
     fun refreshInputOverlay() = inputOverlay?.refreshControls()
 
+    fun refreshHotkeyOverlay() = _binding?.surfaceHotkeyOverlay?.refreshControls()
+
     fun refreshOverlayPointer() = inputOverlay?.refreshOverlayPointer()
 
     fun resetInputOverlay() = inputOverlay?.resetButtonPlacement()

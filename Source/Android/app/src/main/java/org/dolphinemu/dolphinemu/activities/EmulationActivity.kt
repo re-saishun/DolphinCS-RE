@@ -56,6 +56,8 @@ import org.dolphinemu.dolphinemu.fragments.EmulationFragment
 import org.dolphinemu.dolphinemu.fragments.MenuFragment
 import org.dolphinemu.dolphinemu.fragments.SaveLoadStateFragment
 import org.dolphinemu.dolphinemu.fragments.SaveLoadStateFragment.SaveOrLoad
+import org.dolphinemu.dolphinemu.overlay.EmulationHotkeyAction
+import org.dolphinemu.dolphinemu.overlay.EmulationHotkeys
 import org.dolphinemu.dolphinemu.overlay.InputOverlay
 import org.dolphinemu.dolphinemu.overlay.InputOverlayPointer
 import org.dolphinemu.dolphinemu.ui.main.MainPresenter
@@ -315,6 +317,7 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
     }
 
     override fun onStop() {
+        EmulationHotkeys.reset(::performEmulationHotkey)
         super.onStop()
         settings.saveSettings()
     }
@@ -412,6 +415,91 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
                 .commit()
             menuVisible = true
         }
+    }
+
+    fun performEmulationHotkey(action: EmulationHotkeyAction, pressed: Boolean) {
+        if (action == EmulationHotkeyAction.FAST_FORWARD) {
+            NativeLibrary.SetEmulationFastForward(pressed)
+            return
+        }
+        if (!pressed)
+            return
+
+        when (action) {
+            EmulationHotkeyAction.FAST_FORWARD -> Unit
+            EmulationHotkeyAction.OPEN_MENU -> toggleMenu()
+            EmulationHotkeyAction.EXIT -> emulationFragment?.stopEmulation()
+            EmulationHotkeyAction.PAUSE_RESUME -> {
+                if (hasUserPausedEmulation) {
+                    hasUserPausedEmulation = false
+                    NativeLibrary.UnPauseEmulation()
+                } else {
+                    hasUserPausedEmulation = true
+                    NativeLibrary.PauseEmulation(false)
+                }
+                (supportFragmentManager.findFragmentById(R.id.frame_menu) as? MenuFragment)
+                    ?.updatePauseUnpauseVisibility()
+            }
+            EmulationHotkeyAction.CUSTOM_TEXTURES -> NativeLibrary.ToggleCustomTextures()
+        }
+    }
+
+    private fun configureEmulationHotkeys() {
+        val actions = EmulationHotkeyAction.values()
+        val visible = EmulationHotkeys.visibleActions(this).toMutableSet()
+        val checked = BooleanArray(actions.size) { actions[it] in visible }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.emulation_hotkeys_title)
+            .setMultiChoiceItems(R.array.emulation_hotkey_action_labels, checked) {
+                    _, which, isChecked ->
+                if (isChecked) visible.add(actions[which]) else visible.remove(actions[which])
+            }
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                EmulationHotkeys.setVisibleActions(this, visible)
+                emulationFragment?.refreshHotkeyOverlay()
+            }
+            .setNeutralButton(R.string.emulation_hotkeys_configure_gamepad) { _, _ ->
+                EmulationHotkeys.setVisibleActions(this, visible)
+                emulationFragment?.refreshHotkeyOverlay()
+                configureGamepadHotkeys(actions)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun configureGamepadHotkeys(actions: Array<EmulationHotkeyAction>) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.emulation_hotkeys_configure_title)
+            .setItems(R.array.emulation_hotkey_action_labels) { _, actionIndex ->
+                val action = actions[actionIndex]
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(action.labelResource)
+                    .setMessage(R.string.emulation_hotkeys_capture_count)
+                    .setItems(R.array.emulation_hotkey_capture_counts) { _, countIndex ->
+                        val count = countIndex + 1
+                        Toast.makeText(
+                            this,
+                            getString(
+                                R.string.emulation_hotkeys_capture_prompt,
+                                getString(action.labelResource),
+                                count
+                            ),
+                            Toast.LENGTH_LONG
+                        ).show()
+                        EmulationHotkeys.reset(::performEmulationHotkey)
+                        EmulationHotkeys.beginCapture(action, count) {
+                            Toast.makeText(
+                                this,
+                                R.string.emulation_hotkeys_capture_saved,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun setInsets() =
@@ -515,6 +603,7 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
             MENU_SET_IR_MODE -> setIRMode()
             MENU_ACTION_CHOOSE_DOUBLETAP -> chooseDoubleTapButton()
             MENU_ACTION_SETTINGS -> SettingsActivity.launch(this, MenuTag.SETTINGS)
+            MENU_ACTION_CONFIGURE_HOTKEYS -> configureEmulationHotkeys()
             MENU_ACTION_SKYLANDERS -> showSkylanderPortalSettings()
             MENU_ACTION_INFINITY_BASE -> showInfinityBaseSettings()
             MENU_ACTION_EXIT -> emulationFragment!!.stopEmulation()
@@ -542,6 +631,9 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
 
     // Gets button presses
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (EmulationHotkeys.handleKeyEvent(this, event, ::performEmulationHotkey)) {
+            return true
+        }
         if (!menuVisible) {
             if (ControllerInterface.dispatchKeyEvent(event)) {
                 return true
@@ -1077,6 +1169,7 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
         const val MENU_ACTION_SKYLANDERS = 36
         const val MENU_ACTION_INFINITY_BASE = 37
         const val MENU_ACTION_LATCHING_CONTROLS = 38
+        const val MENU_ACTION_CONFIGURE_HOTKEYS = 39
 
         init {
             buttonsActionsMap.apply {

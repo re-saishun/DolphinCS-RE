@@ -656,6 +656,35 @@ It can efficiently compress both junk data and encrypted Wii data.
     <string name="emulation_quickload">Quick Load</string>
     <string name="emulation_refresh_wiimotes">Refresh Wii Remotes</string>
     <string name="emulation_overlay_controls">Overlay Controls</string>
+    <string name="emulation_configure_hotkeys">Configure Hotkeys</string>
+    <string name="emulation_hotkey_fast_forward">Fast-forward</string>
+    <string name="emulation_hotkey_open_menu">Open menu</string>
+    <string name="emulation_hotkey_exit">Exit emulation</string>
+    <string name="emulation_hotkey_pause_resume">Pause / resume</string>
+    <string name="emulation_hotkey_custom_textures">Custom textures</string>
+    <string name="hotkey_button_fast_forward">Fast-forward</string>
+    <string name="hotkey_button_open_menu">Menu</string>
+    <string name="hotkey_button_exit">Exit</string>
+    <string name="hotkey_button_pause_resume">Pause</string>
+    <string name="hotkey_button_custom_textures">Textures</string>
+    <string name="emulation_hotkeys_title">On-screen hotkeys</string>
+    <string name="emulation_hotkeys_configure_title">Configure gamepad hotkey</string>
+    <string name="emulation_hotkeys_configure_gamepad">Configure gamepad buttons</string>
+    <string name="emulation_hotkeys_capture_count">How many gamepad buttons should trigger this hotkey?</string>
+    <string name="emulation_hotkeys_capture_prompt">%1$s: press %2$d gamepad button(s) now</string>
+    <string name="emulation_hotkeys_capture_saved">Gamepad hotkey saved</string>
+    <string-array name="emulation_hotkey_action_labels">
+        <item>Fast-forward</item>
+        <item>Open menu</item>
+        <item>Exit emulation</item>
+        <item>Pause / resume</item>
+        <item>Custom textures</item>
+    </string-array>
+    <string-array name="emulation_hotkey_capture_counts">
+        <item>1 button</item>
+        <item>2-button combination</item>
+        <item>3-button combination</item>
+    </string-array>
     <string name="emulation_edit_layout">Edit Layout</string>
     <string name="emulation_done">Done</string>
     <string name="emulation_toggle_controls">Toggle Controls</string>

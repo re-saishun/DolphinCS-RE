@@ -133,7 +133,7 @@ class MenuFragment : Fragment(), View.OnClickListener {
         _binding = null
     }
 
-    private fun updatePauseUnpauseVisibility() {
+    fun updatePauseUnpauseVisibility() {
         val paused = EmulationActivity.hasUserPausedEmulation
         binding.menuUnpauseEmulation.visibility = if (paused) View.VISIBLE else View.GONE
         binding.menuPauseEmulation.visibility = if (paused) View.GONE else View.VISIBLE
@@ -189,6 +189,10 @@ class MenuFragment : Fragment(), View.OnClickListener {
             buttonsActionsMap.append(
                 R.id.menu_overlay_controls,
                 EmulationActivity.MENU_ACTION_OVERLAY_CONTROLS
+            )
+            buttonsActionsMap.append(
+                R.id.menu_configure_hotkeys,
+                EmulationActivity.MENU_ACTION_CONFIGURE_HOTKEYS
             )
             buttonsActionsMap.append(
                 R.id.menu_refresh_wiimotes,

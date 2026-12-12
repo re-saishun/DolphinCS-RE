@@ -92,6 +92,11 @@
                 android:text="@string/emulation_overlay_controls" />
 
             <Button
+                android:id="@+id/menu_configure_hotkeys"
+                style="@style/InGameMenuOption"
+                android:text="@string/emulation_configure_hotkeys" />
+
+            <Button
                 android:id="@+id/menu_refresh_wiimotes"
                 android:text="@string/emulation_refresh_wiimotes"
                 style="@style/InGameMenuOption" />
